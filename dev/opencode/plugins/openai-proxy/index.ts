@@ -26,6 +26,7 @@
 //   "plugins": [{ "package": "./plugins/openai-proxy", "options": { "routerhub": { ... } } }]
 //   families  families to offer, from FAMILIES
 //   baseURL   an http(s) URL
+//   allow     model IDs to offer even though the proxy's entry excludes them
 import { Model, Plugin, Provider } from "@opencode/plugin"
 
 // A family's models are the ones /models says its owner owns, or, from a proxy
@@ -76,8 +77,11 @@ const PROXIES: Record<string, Proxy> = {
 		families: ["openai", "glm", "deepseek"],
 		byID: true,
 		// -uncensored models answer under a persona its prompt puts on them
-		// ("[KANHA] 391").
-		exclude: /-uncensored$/,
+		// ("[KANHA] 391"). gpt-6-astra always runs on a seat in another
+		// organisation's ChatGPT workspace, inside a spreadsheet agent whose ~23k
+		// hidden prompt tokens are billed; gpt-5.5 is gpt-5.6-luna renamed, often
+		// on such seats.
+		exclude: /-uncensored$|^gpt-6-astra$|^gpt-5\.5$/,
 		// A 400 above it, whatever the prompt's length.
 		maxOutput: { ids: /^deepseek-.*-abliterated$/, tokens: 128_000 },
 		// It takes every effort on both routes, so these are the catalog's, also for
@@ -147,7 +151,8 @@ export default Plugin.define({
 			}
 			const families = option("families", (v) => Array.isArray(v) && v.every((f) => Object.hasOwn(FAMILIES, f)), defaults.families)
 			const baseURL = option("baseURL", (v) => typeof v === "string" && /^https?:\/\//.test(v) && URL.canParse(v), defaults.baseURL).replace(/\/$/, "")
-			return { id, providerID: Provider.ID.make(id), proxy: { ...defaults, families, baseURL } }
+			const allow = option("allow", (v) => Array.isArray(v) && v.every((m) => typeof m === "string"), [] as string[])
+			return { id, providerID: Provider.ID.make(id), proxy: { ...defaults, families, baseURL }, allow }
 		})
 		// Per chat model rather than on the provider: provider settings reach image
 		// models too, and the Images route sends them as request body fields.
@@ -206,13 +211,13 @@ export default Plugin.define({
 				editor.method.update({ integrationID: id, method: { type: "key", label: `${proxy.name} API key` } })
 		})
 		await ctx.provider.transform((editor) => {
-			for (const { id, providerID, proxy } of proxies) {
+			for (const { id, providerID, proxy, allow } of proxies) {
 				const { listed, source } = state.get(id)!
 				const models: Model.Info[] = []
 				const ids = new Set(listed.map((m) => m.id))
 				for (const { id: modelID, owned_by: owner = "" } of listed) {
 					const family = familyOf(proxy, modelID, owner)
-					if (!family || proxy.exclude?.test(modelID)) continue
+					if (!family || (proxy.exclude?.test(modelID) && !allow.includes(modelID))) continue
 					// "vendor/model" is the same model as a listed "model".
 					if (modelID.includes("/") && ids.has(modelID.slice(modelID.indexOf("/") + 1))) continue
 					const records = [...FAMILIES[family].catalog.map((p) => editor.get(p)), ...editor.list()]
