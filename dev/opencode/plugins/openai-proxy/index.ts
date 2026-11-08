@@ -1,8 +1,9 @@
 // OpenAI-API resellers (codex.sale, RouterHub) as providers whose models are
 // listed live rather than hand-kept in opencode.json. OpenAI's models go through
-// Responses; GLM's and DeepSeek's through Chat Completions. What each proxy gets
-// wrong is set per proxy in PROXIES: the efforts it misreads, the inputs and
-// output lengths it rejects, where its reasoning streams.
+// Responses; the rest (GLM, DeepSeek, Gemini, Kimi) through Chat
+// Completions. What each proxy gets wrong is set per proxy in PROXIES: the
+// efforts it misreads, the inputs and output lengths it rejects, where its
+// reasoning streams.
 //
 // Each proxy is its own integration, so /connect stores a key for it and
 // opencode.json needn't mention it. With the selected key it asks /v1/models,
@@ -37,7 +38,17 @@ const FAMILIES = {
 	glm: { route: "chat", owner: "zhipu", id: /^glm-/, catalog: ["zhipuai", "zai", "opencode-go"] },
 	// DeepSeek's own entry stops at v4; many hosts list v4.1, with differing limits.
 	deepseek: { route: "chat", owner: "deepseek", id: /^deepseek-/, catalog: ["deepseek", "opencode-go"] },
+	gemini: { route: "chat", owner: "google", id: /^gemini-/, catalog: ["google", "opencode-go"] },
+	kimi: { route: "chat", owner: "moonshotai", id: /^kimi-/, catalog: ["moonshotai", "opencode-go"] },
 } as const
+// Display names where the catalog's are missing or styled unlike the rest
+// ("GLM-5.3-Flash"). A derived ID's name is its base's plus the suffix.
+const NAMES: Record<string, string> = {
+	"glm-5.3": "GLM 5.3",
+	"glm-5.3-flash": "GLM 5.3 Flash",
+	// RouterHub lists it but doesn't publish it; its tokenizer is DeepSeek's.
+	"deepseek-v4.1": "DeepSeek V4.1",
+}
 type Family = keyof typeof FAMILIES
 
 type Proxy = {
@@ -74,14 +85,16 @@ const PROXIES: Record<string, Proxy> = {
 	routerhub: {
 		name: "RouterHub",
 		baseURL: "https://routerhub.si/v1",
-		families: ["openai", "glm", "deepseek"],
+		families: ["openai", "glm", "deepseek", "gemini", "kimi"],
 		byID: true,
 		// -uncensored models answer under a persona its prompt puts on them
 		// ("[KANHA] 391"). gpt-6-astra always runs on a seat in another
 		// organisation's ChatGPT workspace, inside a spreadsheet agent whose ~23k
 		// hidden prompt tokens are billed; gpt-5.5 is gpt-5.6-luna renamed, often
-		// on such seats.
-		exclude: /-uncensored$|^gpt-6-astra$|^gpt-5\.5$/,
+		// on such seats. deepseek-v4.1-flash bills ~1.4x DeepSeek's token counts
+		// plus ~500 hidden tokens, so it isn't DeepSeek's model as served there
+		// (its -abliterated counts like DeepSeek).
+		exclude: /-uncensored$|^gpt-6-astra$|^gpt-5\.5$|^deepseek-v4\.1-flash$/,
 		// A 400 above it, whatever the prompt's length.
 		maxOutput: { ids: /^deepseek-.*-abliterated$/, tokens: 128_000 },
 		// It takes every effort on both routes, so these are the catalog's, also for
@@ -89,7 +102,8 @@ const PROXIES: Record<string, Proxy> = {
 		// "medium", and an -abliterated GLM given it thinks in its answer.
 		efforts: { glm: ["low", "high", "max"], deepseek: ["low", "high", "max"] },
 		misread: ["none"],
-		textOnly: /^glm-5\.3-flash$/, // a 502 for any image; its -abliterated takes them
+		// A 502 (glm-5.3-flash, not its -abliterated) or 400 for any image.
+		textOnly: /^(glm-5\.3-flash|gemini-4-argon|kimi-k3\.1-pro)$/,
 		// -abliterated models stream "reasoning" (DeepSeek's "reasoning_content" too).
 		reasoning: (id) => (/-abliterated$/.test(id) ? "reasoning" : "reasoning_content"),
 	},
@@ -226,13 +240,15 @@ export default Plugin.define({
 					const derived = exact ? undefined : derivations(modelID).map((d) => ({ ...d, model: lookup(d.from) })).find((d) => d.model)
 					const known = exact ?? derived?.model
 					// " 1017 Abliterated" for "-1017-abliterated"
-					const suffix = derived ? derived.suffix.split("-").map((w) => w && ` ${w[0].toUpperCase()}${w.slice(1)}`).join("") : ""
+					const label = (s: string) => s.split("-").map((w) => w && ` ${w[0].toUpperCase()}${w.slice(1)}`).join("")
+					const suffix = derived ? label(derived.suffix) : ""
+					const named = NAMES[modelID] ?? derivations(modelID).flatMap((d) => (NAMES[d.from] ? [NAMES[d.from] + label(d.suffix)] : []))[0]
 					const type = known?.type ?? (IMAGE.test(modelID) ? "image" : "chat")
 					const base: Model.Info = Model.Info.default(providerID, Model.ID.make(modelID))
 					const { family: modelFamily, capabilities, variants, time, status, limit: listedLimit } = known ?? base
 					const cap = proxy.maxOutput?.ids.test(modelID) ? proxy.maxOutput.tokens : Infinity
 					const limit = listedLimit.output > cap ? { ...listedLimit, output: cap } : listedLimit
-					const name = known ? `${known.name}${suffix}` : base.name
+					const name = named ?? (known ? `${known.name}${suffix}` : base.name)
 					const usable = (effort: string) => !proxy.misread?.includes(effort)
 					if (type === "image" && family === "openai")
 						// The package is set here, not taken from the catalog: the entry found
