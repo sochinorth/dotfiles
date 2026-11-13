@@ -6,8 +6,9 @@
 // the first source it cites; anthropic adds Claude's other result links (Claude
 // Code), openai only cited ones (Codex).
 // A third, native, picks by the model searching: Claude Agent's use anthropic,
-// OpenAI's openai, others the fallback. Selecting it is config's job
-// (websearch.provider), which a Console workspace's own choice would otherwise override.
+// OpenAI's openai, proxy GPTs through their proxy, others the fallback. Selecting
+// it is config's job (websearch.provider), which a Console workspace's own choice
+// would otherwise override.
 // Options: fallback (a provider ID, "openai"), openai { model: "gpt-6-luna",
 // effort: "low" }, anthropic { model: "haiku" }
 import { spawn } from "node:child_process"
@@ -23,6 +24,8 @@ const TIMEOUT = 120_000
 const MAX_BYTES = 16 << 20
 // Model provider -> search provider for native; others get the fallback.
 const PIN: Record<string, string> = { "claude-agent": "anthropic", openai: "openai" }
+const PROXIES = new Set(["codex-sale", "routerhub"])
+const GPT = /^(?:[^/]+\/)?(?:gpt|chatgpt|o\d|codex)/i
 // OpenCode's ChatGPT login methods for the openai integration.
 const CHATGPT = new Set(["chatgpt-browser", "chatgpt-headless", "chatgpt-token-sharing"])
 const INSTRUCTIONS =
@@ -95,12 +98,20 @@ export default Plugin.define({
 		// Unloading aborts searches in flight, killing their claude.
 		const lifetime = new AbortController()
 
-		const openai = async (query: string, signal: AbortSignal) => {
-			const connection = await ctx.integration.connection.active("openai")
+		const openai = async (query: string, signal: AbortSignal, providerID = "openai") => {
+			const proxy = providerID !== "openai" ? (await ctx.provider.get({ providerID })).data : undefined
+			const connection = await ctx.integration.connection.active(proxy?.integrationID ?? providerID)
 			const credential = connection && (await ctx.integration.connection.resolve(connection))
 			let url = "https://api.openai.com/v1/responses"
 			let headers: Record<string, string>
-			if (credential?.type === "oauth" && CHATGPT.has(credential.methodID)) {
+			if (proxy) {
+				const baseURL = proxy.settings?.baseURL
+				if (typeof baseURL !== "string" || !/^https?:\/\//.test(baseURL) || !URL.canParse(baseURL))
+					throw new Error(`${providerID}: no usable baseURL`)
+				if (credential?.type !== "key") throw new Error(`${providerID}: no API key; connect with /connect`)
+				url = `${baseURL.replace(/\/$/, "")}/responses`
+				headers = { ...proxy.headers, authorization: `Bearer ${credential.key}` }
+			} else if (credential?.type === "oauth" && CHATGPT.has(credential.methodID)) {
 				const account = credential.metadata?.accountID
 				url = "https://chatgpt.com/backend-api/codex/responses"
 				headers = { authorization: `Bearer ${credential.access}`, originator: "codex_cli_rs", "openai-beta": "responses=experimental" }
@@ -130,6 +141,7 @@ export default Plugin.define({
 			const list = (v: unknown): any[] => (Array.isArray(v) ? v : [])
 			for (const line of body.split("\n")) {
 				if (!line.startsWith("data: ")) continue
+				if (line.slice(6).trim() === "[DONE]") continue
 				const { type, item, error, response } = JSON.parse(line.slice(6)) ?? {}
 				if (type === "error" || type === "response.failed" || type === "response.incomplete") {
 					const reason = error?.message ?? response?.error?.message ?? response?.incomplete_details?.reason
@@ -196,17 +208,17 @@ export default Plugin.define({
 		}
 
 		// A provider learns only the query, so native matches it to the websearch call
-		// about to run, whose session's agent loop last used `models`' provider.
-		const models = new Map<string, string>()
+		// about to run, using the route picked for its session's last agent model.
+		const routes = new Map<string, string | undefined>()
 		const pending: { id: string; query: unknown; search?: string }[] = []
 		await ctx.session.hook("context", ({ sessionID, model }) => {
-			models.delete(sessionID) // re-inserted last, so the oldest go first
-			models.set(sessionID, model.providerID)
-			if (models.size > 1000) models.delete(models.keys().next().value!)
+			routes.delete(sessionID) // re-inserted last, so the oldest go first
+			routes.set(sessionID, PROXIES.has(model.providerID) && GPT.test(model.id) ? model.providerID : PIN[model.providerID])
+			if (routes.size > 1000) routes.delete(routes.keys().next().value!)
 		})
 		await ctx.tool.hook("execute.before", ({ tool, id, sessionID, input }) => {
 			if (tool !== "websearch") return
-			pending.push({ id, query: (input as any)?.query, search: PIN[models.get(sessionID) ?? ""] })
+			pending.push({ id, query: (input as any)?.query, search: routes.get(sessionID) })
 			// Bounded even if execute.after never comes; not by age, as a call can wait long on permission.
 			if (pending.length > 100) pending.shift()
 		})
@@ -218,14 +230,14 @@ export default Plugin.define({
 		const native = async (query: string, signal: AbortSignal) => {
 			const i = pending.findIndex((p) => p.query === query)
 			const search = (i >= 0 && pending.splice(i, 1)[0].search) || fallback
-			if (search === "openai") return openai(query, signal)
+			if (search === "openai" || PROXIES.has(search)) return openai(query, signal, search)
 			if (search === "anthropic") return anthropic(query, signal)
 			return (await ctx.websearch.query({ query, providerID: search }, { signal })).data.results
 		}
 
 		await ctx.websearch.transform((editor) => {
 			for (const [id, name, search] of [
-				["native", "Native (Claude Agent: anthropic, OpenAI: openai)", native],
+				["native", "Native (Claude Agent: anthropic, OpenAI and proxy GPTs: openai)", native],
 				["openai", "OpenAI (native)", openai],
 				["anthropic", "Anthropic (native, via Claude Code)", anthropic],
 			] as const)
