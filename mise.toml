@@ -141,6 +141,7 @@ mode = "0644"
 "~/.zshrc" = { source = "dotfiles/zshrc", mode = "symlink" }
 "~/.gitconfig" = { source = "dotfiles/gitconfig", mode = "symlink" }
 "~/.config/git/ignore" = { source = "dotfiles/config/git/ignore", mode = "symlink" }
+"~/.config/git/personal.inc" = { source = "dotfiles/config/git/personal.inc", mode = "symlink" }
 "~/.config/kak/kakrc" = { source = "dotfiles/config/kak/kakrc", mode = "symlink" }
 "~/.config/kak/rc/*.kak" = { source = "dotfiles/config/kak/rc/*.kak", mode = "symlink" }
 "~/.config/kak/colors/onedark.kak" = { source = "dotfiles/config/kak/colors/onedark.kak", mode = "symlink" }
@@ -172,6 +173,7 @@ mode = "0644"
 # whose signatures git trusts (gpg.ssh.allowedSignersFile): the github key's public half
 "~/.ssh/allowed_signers" = { source = "dotfiles/ssh/allowed_signers", mode = "symlink" }
 "~/.ssh/id_ed25519_github" = { permissions = "0600" }
+"~/.ssh/id_ed25519_git" = { permissions = "0600" }
 
 # --- account -----------------------------------------------------------------
 

@@ -13,7 +13,10 @@
 [user]
 	email = 336912582+sochinorth@users.noreply.github.com
 	name = sochi north
-	signingkey = /home/sochinorth/.ssh/id_ed25519_github.pub
+	signingkey = ~/.ssh/id_ed25519_git
+# Place private clones under ~/git-private/ to use the personal address.
+[includeIf "gitdir:~/git-private/"]
+	path = ~/.config/git/personal.inc
 [interactive]
 	diffFilter = delta --color-only
 [delta]
