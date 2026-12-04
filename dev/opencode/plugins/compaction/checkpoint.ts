@@ -18,7 +18,9 @@
 // /compact <text>: instructions for the index, or for the native steering message.
 import { createHash } from "node:crypto"
 import type { Plugin } from "@opencode/plugin"
+import type { SessionRequest } from "@opencode/plugin/promise/session"
 import { after, type After } from "./after"
+import { boundReadImages } from "./media"
 import { native, ref, type NativeState } from "./native"
 import * as Prompt from "./prompt"
 import { textOf, type State, type Transcript } from "./transcript"
@@ -157,8 +159,17 @@ export async function checkpoint(ctx: Plugin.Context, t: Transcript) {
 		if (current?.anchor === at.anchor && current.text) messages.splice(at.index + 1, 0, userMessage(messages[at.index], current.text))
 	}
 
-	await ctx.session.hook("context", (event) => inject(event.sessionID, event.messages))
+	const boundImages = ({ sessionID, model, messages }: SessionRequest, allowFreshOversized = false) => {
+		if (model.providerID !== "openai") return
+		const report = (e: unknown) => log(sessionID, "cannot archive read image:", e instanceof Error ? e.message : e)
+		return boundReadImages(messages, () => t.dir(sessionID), report, allowFreshOversized)
+	}
+	await ctx.session.hook("context", async (event) => {
+		await boundImages(event, true)
+		await inject(event.sessionID, event.messages)
+	})
 	await ctx.session.hook("generate", async (event) => {
+		await boundImages(event)
 		await inject(event.sessionID, event.messages)
 		const max = works.get(event.sessionID)?.maxTokens
 		if (max) event.options.maxTokens = max
@@ -192,6 +203,8 @@ export async function checkpoint(ctx: Plugin.Context, t: Transcript) {
 		w.focus = w.port = undefined
 		// an automatic compaction runs before the step's context hook: log the last step first
 		await t.sync(sessionID)
+		// The index has its own generate request; bound both copies of the history.
+		await boundImages(event)
 		const dir = await t.dir(sessionID)
 		const s = await state(sessionID)
 		if (!dir || !s) return

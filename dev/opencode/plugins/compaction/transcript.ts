@@ -17,6 +17,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs"
 import { join, resolve, sep } from "node:path"
 import type { Plugin } from "@opencode/plugin"
+import { archiveKey } from "./media"
 
 const LEAF_BYTES = 4096
 const INPUT_CHARS = 300
@@ -268,6 +269,10 @@ export function transcript(ctx: Plugin.Context) {
 			const files = [...readdirSync(join(path, "log")).map((f) => join(path, "log", f)), ...readdirSync(path).filter((f) => f.endsWith(".out")).map((f) => join(path, f))]
 			const left = new Set(needles.filter(Boolean))
 			const hit = new Set<string>()
+			for (const n of left) {
+				const image = archiveKey(path, n)
+				if (image && existsSync(image)) (hit.add(n), left.delete(n))
+			}
 			for (const f of files) {
 				if (left.size === 0) break
 				const text = readFileSync(f, "utf8")
